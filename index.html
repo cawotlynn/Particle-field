@@ -1,0 +1,785 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Particle Field</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;1,400&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg: #07080b;
+    --bg-2: #0c0e13;
+    --line: rgba(255,255,255,0.09);
+    --ink: #e9e9ec;
+    --ink-dim: rgba(233,233,236,0.55);
+    --accent: #cf9a52;       /* warm bronze — UI chrome */
+    --accent-dim: rgba(207,154,82,0.35);
+    --particle-default: #8fd0ff;
+  }
+  *{ box-sizing: border-box; }
+  html, body{
+    margin:0; padding:0; width:100%; height:100%;
+    background: radial-gradient(ellipse at 50% 20%, var(--bg-2), var(--bg) 70%);
+    color: var(--ink);
+    font-family: 'Inter', sans-serif;
+    overflow: hidden;
+  }
+  canvas{ display:block; }
+
+  #webgl{ position:fixed; inset:0; z-index:2; touch-action:none; }
+
+  #cursorDot{
+    position:fixed; width:22px; height:22px;
+    border:1px solid var(--accent-dim);
+    border-radius:50%;
+    transform:translate(-50%,-50%);
+    pointer-events:none;
+    z-index:9;
+    opacity:0;
+    transition:opacity .2s ease, width .15s ease, height .15s ease, border-color .15s ease;
+  }
+  #cursorDot.show{ opacity:1; }
+  #cursorDot.charging{ border-color: var(--accent); width:16px; height:16px; }
+
+  #video{
+    position:fixed; top:12px; right:12px;
+    width:160px; height:120px;
+    object-fit:cover;
+    border-radius:10px;
+    border:1px solid var(--line);
+    opacity:0.85;
+    transform:scaleX(-1);
+    z-index:5;
+    background:#000;
+    transition:opacity .5s ease;
+  }
+  #video.bg-mode{
+    position:fixed; inset:0;
+    width:100%; height:100%;
+    border-radius:0; border:none;
+    opacity:0.35;
+    z-index:1;
+  }
+  #video.bg-mode ~ #webgl{
+    background:transparent;
+  }
+
+  #hud{
+    position:fixed; inset:0; pointer-events:none; z-index:10;
+  }
+
+  .title{
+    position:absolute; top:28px; left:32px;
+    font-family:'Cormorant Garamond', serif;
+    font-size:34px; font-weight:500; letter-spacing:0.5px;
+    color: var(--ink);
+    line-height:1.05;
+  }
+  .title em{
+    font-style:italic; color: var(--accent); font-weight:400;
+  }
+  .subtitle{
+    margin-top:6px;
+    font-family:'Inter', sans-serif;
+    font-size:11px; letter-spacing:1.6px; text-transform:uppercase;
+    color: var(--ink-dim);
+  }
+
+  .status{
+    position:absolute; bottom:28px; left:32px;
+    font-size:12px; letter-spacing:0.4px;
+    color: var(--ink-dim);
+    font-family:'Inter', sans-serif;
+    max-width:340px;
+    line-height:1.6;
+  }
+  .status b{ color: var(--ink); font-weight:500; }
+  .dot{
+    display:inline-block; width:6px; height:6px; border-radius:50%;
+    margin-right:8px; background: #555;
+    box-shadow: 0 0 0 rgba(0,0,0,0);
+    transition: background .25s ease, box-shadow .25s ease;
+  }
+  .dot.live{ background: #6ee7a0; box-shadow: 0 0 8px rgba(110,231,160,0.8); }
+
+  .controls{
+    position:absolute; top:24px; right:190px;
+    display:flex; gap:10px;
+    pointer-events:auto;
+  }
+  #video.bg-mode ~ #hud .controls{ right:24px; }
+
+  button{
+    font-family:'Inter', sans-serif;
+    font-size:11px; letter-spacing:0.6px; text-transform:uppercase;
+    background: rgba(255,255,255,0.04);
+    border:1px solid var(--line);
+    color: var(--ink);
+    padding:9px 14px;
+    border-radius:100px;
+    cursor:pointer;
+    backdrop-filter: blur(6px);
+    transition: border-color .2s ease, background .2s ease, color .2s ease;
+  }
+  button:hover{ border-color: var(--accent-dim); background: rgba(207,154,82,0.08); }
+  button.on{ border-color: var(--accent); color: var(--accent); background: rgba(207,154,82,0.1); }
+
+  .loading{
+    position:fixed; inset:0; z-index:50;
+    background: var(--bg);
+    display:flex; align-items:center; justify-content:center;
+    flex-direction:column; gap:14px;
+    transition: opacity .6s ease;
+  }
+  .loading .ring{
+    width:34px; height:34px; border-radius:50%;
+    border:1.5px solid var(--line);
+    border-top-color: var(--accent);
+    animation: spin 1s linear infinite;
+  }
+  .loading p{
+    font-family:'Inter', sans-serif; font-size:12px; letter-spacing:1.4px;
+    text-transform:uppercase; color: var(--ink-dim);
+  }
+  @keyframes spin{ to{ transform: rotate(360deg); } }
+  .loading.hidden{ opacity:0; pointer-events:none; }
+
+  .charge-wrap{
+    position:absolute;
+    /* positioned dynamically over pinch point via JS */
+    width:64px; height:64px;
+    transform: translate(-50%,-50%);
+    opacity:0;
+    transition: opacity .15s ease;
+  }
+  .charge-wrap.show{ opacity:1; }
+  .charge-wrap svg{ width:100%; height:100%; transform: rotate(-90deg); }
+  .charge-wrap circle{
+    fill:none;
+    stroke-width: 2.5;
+  }
+  .charge-bg{ stroke: rgba(255,255,255,0.12); }
+  .charge-fg{ stroke: var(--accent); stroke-linecap:round; }
+
+  .legend{
+    position:absolute; bottom:28px; right:24px;
+    text-align:right;
+    font-size:11px; color: var(--ink-dim);
+    line-height:1.9;
+    font-family:'Inter', sans-serif;
+  }
+  .legend span{ color: var(--ink); }
+
+  ::selection{ background: var(--accent-dim); }
+</style>
+</head>
+<body>
+
+  <video id="video" autoplay playsinline muted></video>
+  <div id="webgl"></div>
+
+  <div id="hud">
+    <div class="title">Particle&nbsp;<em>Field</em>
+      <div class="subtitle">a sphere shaped by your hand</div>
+    </div>
+
+    <div class="status">
+      <span class="dot" id="liveDot"></span><span id="statusText"><b>Starting camera…</b></span>
+    </div>
+
+    <div class="legend" id="legend">
+      one hand <span>move · rotate</span><br/>
+      two hands <span>spread · pinch to resize</span><br/>
+      pinch &amp; hold <span>charge · release to burst</span><br/>
+      fingers <span>shown = color</span>
+    </div>
+
+    <div class="controls">
+      <button id="modeToggle">Use Mouse / Touch</button>
+      <button id="bgToggle">Webcam Background</button>
+    </div>
+
+    <div id="cursorDot"></div>
+
+    <div class="charge-wrap" id="chargeWrap">
+      <svg viewBox="0 0 64 64">
+        <circle class="charge-bg" cx="32" cy="32" r="27"></circle>
+        <circle class="charge-fg" id="chargeFg" cx="32" cy="32" r="27"
+                stroke-dasharray="169.6" stroke-dashoffset="169.6"></circle>
+      </svg>
+    </div>
+  </div>
+
+  <div class="loading" id="loading">
+    <div class="ring"></div>
+    <p>Waking up the camera &amp; hand model</p>
+  </div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+
+<script>
+(function(){
+
+  // ---------- THREE.JS SETUP ----------
+  const container = document.getElementById('webgl');
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(45, window.innerWidth/window.innerHeight, 0.1, 100);
+  camera.position.set(0, 0, 6.2);
+
+  const renderer = new THREE.WebGLRenderer({ antialias:true, alpha:true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  container.appendChild(renderer.domElement);
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth/window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  // soft round point sprite
+  function makeDotTexture(){
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(32,32,0,32,32,32);
+    g.addColorStop(0, 'rgba(255,255,255,1)');
+    g.addColorStop(0.4, 'rgba(255,255,255,0.8)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,64,64);
+    return new THREE.CanvasTexture(c);
+  }
+
+  const PARTICLE_COUNT = 3000;
+  const BASE_RADIUS = 1.7;
+
+  // fibonacci sphere distribution
+  const basePositions = new Float32Array(PARTICLE_COUNT*3);
+  const tParams = new Float32Array(PARTICLE_COUNT);      // 0..1 position along the sweep, used for gradient mapping
+  const lightJitter = new Float32Array(PARTICLE_COUNT);  // subtle per-particle lightness variation
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  for(let i=0;i<PARTICLE_COUNT;i++){
+    const t = i / (PARTICLE_COUNT-1);
+    const y = 1 - t*2;
+    const r = Math.sqrt(Math.max(0, 1 - y*y));
+    const theta = goldenAngle * i;
+    const jitter = 1 + (Math.random()-0.5)*0.06;
+    const x = Math.cos(theta) * r * BASE_RADIUS * jitter;
+    const yy = y * BASE_RADIUS * jitter;
+    const z = Math.sin(theta) * r * BASE_RADIUS * jitter;
+    basePositions[i*3]   = x;
+    basePositions[i*3+1] = yy;
+    basePositions[i*3+2] = z;
+    tParams[i] = t;
+    lightJitter[i] = (Math.random() - 0.5) * 0.1;
+  }
+
+  const positions = basePositions.slice(); // live buffer
+  const colors = new Float32Array(PARTICLE_COUNT*3);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+  const material = new THREE.PointsMaterial({
+    size: 0.045,
+    map: makeDotTexture(),
+    transparent: true,
+    opacity: 0.95,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+    vertexColors: true,
+    color: new THREE.Color(0xffffff)
+  });
+
+  const points = new THREE.Points(geometry, material);
+  const sphereGroup = new THREE.Group();
+  sphereGroup.add(points);
+  scene.add(sphereGroup);
+
+  // subtle ambient particles in the deep background for atmosphere
+  (function addDust(){
+    const n = 400;
+    const arr = new Float32Array(n*3);
+    for(let i=0;i<n;i++){
+      arr[i*3]   = (Math.random()-0.5)*16;
+      arr[i*3+1] = (Math.random()-0.5)*10;
+      arr[i*3+2] = (Math.random()-0.5)*10 - 4;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(arr,3));
+    const m = new THREE.PointsMaterial({ size:0.012, color:0x445066, transparent:true, opacity:0.5, map: makeDotTexture(), depthWrite:false, blending: THREE.AdditiveBlending });
+    scene.add(new THREE.Points(g,m));
+  })();
+
+  // ---------- STATE ----------
+  const state = {
+    targetPos: new THREE.Vector3(0,0,0),
+    smoothPos: new THREE.Vector3(0,0,0),
+    targetScale: 1,
+    smoothScale: 1,
+    rotVelX: 0, rotVelY: 0,
+    handPresent: false,
+    twoHands: false,
+    lastSingleHandXY: null,
+    particleState: 'idle', // idle | exploding | reforming
+    explodeVecs: null,
+    stateTimer: 0,
+    pinching: false,
+    pinchStart: 0,
+    pinchScreenXY: null,
+    fingerCount: null,
+    inputMode: 'hand' // 'hand' | 'mouse'
+  };
+
+  const HOLD_DURATION = 1100; // ms to fully charge
+
+  // ---------- COLOR GRADIENT (turquoise -> blue -> purple -> pink -> turquoise) ----------
+  const GRAD_HUES = [174, 207, 266, 324, 534]; // 534 wraps back to 174 (mod 360) for a seamless loop
+  const GRAD_STOPS = [0, 0.25, 0.5, 0.75, 1];
+  const gradColor = new THREE.Color();
+
+  function hueAt(t){
+    t = ((t % 1) + 1) % 1;
+    for(let j=0;j<GRAD_STOPS.length-1;j++){
+      if(t >= GRAD_STOPS[j] && t <= GRAD_STOPS[j+1]){
+        const local = (t - GRAD_STOPS[j]) / (GRAD_STOPS[j+1] - GRAD_STOPS[j]);
+        return GRAD_HUES[j] + (GRAD_HUES[j+1] - GRAD_HUES[j]) * local;
+      }
+    }
+    return GRAD_HUES[0];
+  }
+
+  const colorState = { autoOffset: 0, fingerOffset: 0 };
+
+  function updateGradientColors(){
+    const offset = colorState.autoOffset + colorState.fingerOffset;
+    for(let i=0;i<PARTICLE_COUNT;i++){
+      const hue = ((hueAt(tParams[i] + offset) % 360) + 360) % 360;
+      const light = 0.62 + lightJitter[i];
+      gradColor.setHSL(hue / 360, 0.72, light);
+      colors[i*3]   = gradColor.r;
+      colors[i*3+1] = gradColor.g;
+      colors[i*3+2] = gradColor.b;
+    }
+    geometry.attributes.color.needsUpdate = true;
+  }
+  updateGradientColors();
+
+  function triggerExplosion(intensity){
+    state.particleState = 'exploding';
+    state.stateTimer = 0;
+    state.explodeVecs = new Float32Array(PARTICLE_COUNT*3);
+    for(let i=0;i<PARTICLE_COUNT;i++){
+      const dx = (Math.random()-0.5);
+      const dy = (Math.random()-0.5);
+      const dz = (Math.random()-0.5);
+      const len = Math.sqrt(dx*dx+dy*dy+dz*dz) || 1;
+      const mag = (2.2 + Math.random()*3.2) * (0.4 + intensity);
+      state.explodeVecs[i*3]   = (dx/len) * mag;
+      state.explodeVecs[i*3+1] = (dy/len) * mag;
+      state.explodeVecs[i*3+2] = (dz/len) * mag;
+    }
+  }
+
+  function easeOutCubic(t){ return 1 - Math.pow(1-t, 3); }
+  function easeInOutCubic(t){ return t<0.5 ? 4*t*t*t : 1 - Math.pow(-2*t+2,3)/2; }
+
+  function updateParticleState(dt){
+    if(state.particleState === 'exploding'){
+      state.stateTimer += dt;
+      const t = Math.min(state.stateTimer / 550, 1);
+      const e = easeOutCubic(t);
+      for(let i=0;i<PARTICLE_COUNT;i++){
+        positions[i*3]   = basePositions[i*3]   + state.explodeVecs[i*3]   * e;
+        positions[i*3+1] = basePositions[i*3+1] + state.explodeVecs[i*3+1] * e;
+        positions[i*3+2] = basePositions[i*3+2] + state.explodeVecs[i*3+2] * e;
+      }
+      geometry.attributes.position.needsUpdate = true;
+      if(t >= 1){ state.particleState = 'reforming'; state.stateTimer = 0; }
+    } else if(state.particleState === 'reforming'){
+      state.stateTimer += dt;
+      const t = Math.min(state.stateTimer / 1300, 1);
+      const e = easeInOutCubic(t);
+      for(let i=0;i<PARTICLE_COUNT;i++){
+        const exX = basePositions[i*3]   + state.explodeVecs[i*3];
+        const exY = basePositions[i*3+1] + state.explodeVecs[i*3+1];
+        const exZ = basePositions[i*3+2] + state.explodeVecs[i*3+2];
+        positions[i*3]   = exX + (basePositions[i*3]   - exX) * e;
+        positions[i*3+1] = exY + (basePositions[i*3+1] - exY) * e;
+        positions[i*3+2] = exZ + (basePositions[i*3+2] - exZ) * e;
+      }
+      geometry.attributes.position.needsUpdate = true;
+      if(t >= 1){ state.particleState = 'idle'; }
+    }
+  }
+
+  // ---------- RENDER LOOP ----------
+  let lastTime = performance.now();
+  function animate(){
+    requestAnimationFrame(animate);
+    const now = performance.now();
+    const dt = now - lastTime;
+    lastTime = now;
+
+    // idle auto-rotation, damped when hand actively spinning
+    const idleSpin = state.handPresent ? 0.0006 : 0.0018;
+    sphereGroup.rotation.y += idleSpin + state.rotVelX;
+    sphereGroup.rotation.x += state.rotVelY;
+    state.rotVelX *= 0.9;
+    state.rotVelY *= 0.9;
+
+    state.smoothPos.lerp(state.targetPos, 0.09);
+    sphereGroup.position.copy(state.smoothPos);
+
+    state.smoothScale += (state.targetScale - state.smoothScale) * 0.08;
+    sphereGroup.scale.setScalar(state.smoothScale);
+
+    updateParticleState(dt);
+
+    colorState.autoOffset += dt * 0.00002; // slow living drift through the gradient
+    updateGradientColors();
+
+    renderer.render(scene, camera);
+  }
+  animate();
+
+  // ---------- UI ELEMENTS ----------
+  const statusText = document.getElementById('statusText');
+  const liveDot = document.getElementById('liveDot');
+  const loading = document.getElementById('loading');
+  const video = document.getElementById('video');
+  const bgToggle = document.getElementById('bgToggle');
+  const chargeWrap = document.getElementById('chargeWrap');
+  const chargeFg = document.getElementById('chargeFg');
+  const CIRC = 169.6;
+
+  bgToggle.addEventListener('click', () => {
+    const on = video.classList.toggle('bg-mode');
+    bgToggle.classList.toggle('on', on);
+  });
+
+  function setStatus(html){ statusText.innerHTML = html; }
+
+  // ---------- MEDIAPIPE HANDS ----------
+  const hands = new Hands({
+    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+  });
+  hands.setOptions({
+    maxNumHands: 2,
+    modelComplexity: 1,
+    minDetectionConfidence: 0.7,
+    minTrackingConfidence: 0.6
+  });
+
+  function dist2D(a,b){
+    const dx = a.x-b.x, dy=a.y-b.y;
+    return Math.sqrt(dx*dx+dy*dy);
+  }
+
+  function countFingers(lm, handednessLabel){
+    let count = 0;
+    const tips = [8,12,16,20], pips = [6,10,14,18];
+    for(let i=0;i<4;i++){
+      if(lm[tips[i]].y < lm[pips[i]].y - 0.02) count++;
+    }
+    // thumb — direction depends on handedness (mirrored image => label flipped)
+    if(handednessLabel === 'Left'){
+      if(lm[4].x < lm[3].x - 0.02) count++;
+    } else {
+      if(lm[4].x > lm[3].x + 0.02) count++;
+    }
+    return count;
+  }
+
+  let firstResult = false;
+
+  hands.onResults((results) => {
+    if(state.inputMode !== 'hand') return;
+    if(!firstResult){
+      firstResult = true;
+      loading.classList.add('hidden');
+      liveDot.classList.add('live');
+    }
+
+    const list = results.multiHandLandmarks || [];
+    const handedness = results.multiHandedness || [];
+
+    if(list.length === 0){
+      state.handPresent = false;
+      state.twoHands = false;
+      state.lastSingleHandXY = null;
+      state.pinching = false;
+      chargeWrap.classList.remove('show');
+      setStatus('<b>Show a hand</b> to begin');
+      return;
+    }
+
+    if(list.length === 1){
+      state.handPresent = true;
+      state.twoHands = false;
+      const lm = list[0];
+      const label = handedness[0] ? handedness[0].label : 'Right';
+
+      // mirrored x so movement feels natural on-screen
+      const mx = 1 - lm[0].x;
+      const my = lm[0].y;
+
+      state.targetPos.set((mx - 0.5) * 5.2, -(my - 0.5) * 3.6, 0);
+
+      if(state.lastSingleHandXY){
+        const dx = mx - state.lastSingleHandXY.x;
+        const dy = my - state.lastSingleHandXY.y;
+        state.rotVelX = dx * 0.14;
+        state.rotVelY = dy * 0.14;
+      }
+      state.lastSingleHandXY = {x:mx, y:my};
+
+      // finger count -> color
+      const fc = countFingers(lm, label);
+      if(fc !== state.fingerCount){
+        state.fingerCount = fc;
+        colorState.fingerOffset = fc / 5;
+      }
+
+      // pinch detection
+      const pinchDist = dist2D(lm[4], lm[8]);
+      const isPinching = pinchDist < 0.055;
+
+      if(isPinching){
+        const sx = (1 - lm[8].x) * window.innerWidth;
+        const sy = lm[8].y * window.innerHeight;
+        chargeWrap.style.left = sx + 'px';
+        chargeWrap.style.top = sy + 'px';
+        chargeWrap.classList.add('show');
+
+        if(!state.pinching){
+          state.pinching = true;
+          state.pinchStart = performance.now();
+        }
+        const elapsed = performance.now() - state.pinchStart;
+        const frac = Math.min(elapsed / HOLD_DURATION, 1);
+        chargeFg.setAttribute('stroke-dashoffset', String(CIRC * (1-frac)));
+        setStatus(`<b>Charging…</b> hold pinch, release to burst (${Math.round(frac*100)}%)`);
+      } else {
+        if(state.pinching){
+          const elapsed = performance.now() - state.pinchStart;
+          const frac = Math.min(elapsed / HOLD_DURATION, 1);
+          if(frac > 0.12 && state.particleState === 'idle'){
+            triggerExplosion(frac);
+          }
+        }
+        state.pinching = false;
+        chargeWrap.classList.remove('show');
+        chargeFg.setAttribute('stroke-dashoffset', String(CIRC));
+        setStatus(`<b>${fc} finger${fc===1?'':'s'}</b> shown · move hand to steer the field`);
+      }
+
+    } else {
+      // two hands: spread to grow, together to shrink
+      state.handPresent = true;
+      state.twoHands = true;
+      state.pinching = false;
+      chargeWrap.classList.remove('show');
+      state.lastSingleHandXY = null;
+
+      const c0 = list[0][9]; // middle finger mcp ~ palm center
+      const c1 = list[1][9];
+      const d = dist2D(c0, c1);
+
+      // map normalized spread distance to scale factor
+      const scale = THREE.MathUtils.clamp(THREE.MathUtils.mapLinear(d, 0.15, 0.85, 0.5, 2.3), 0.4, 2.6);
+      state.targetScale = scale;
+
+      // move to midpoint of both hands too
+      const mx = 1 - (c0.x + c1.x)/2;
+      const my = (c0.y + c1.y)/2;
+      state.targetPos.set((mx - 0.5) * 5.2, -(my - 0.5) * 3.6, 0);
+
+      setStatus(`<b>Two hands</b> · spread to grow, bring together to shrink`);
+    }
+  });
+
+  // ---------- CAMERA ----------
+  const camUtil = new Camera(video, {
+    onFrame: async () => { await hands.send({ image: video }); },
+    width: 640,
+    height: 480
+  });
+  camUtil.start().catch(err => {
+    enableMouseMode(true);
+  });
+
+  // ---------- MOUSE / TOUCH FALLBACK CONTROLS ----------
+  const cursorDot = document.getElementById('cursorDot');
+  const modeToggle = document.getElementById('modeToggle');
+  const legend = document.getElementById('legend');
+
+  const activePointers = new Map(); // id -> {x,y,type}
+  let mouseCharging = false;
+  let mouseChargeStart = 0;
+  let pinchStartDist = null;
+  let pinchStartScale = 1;
+  let mouseButtonDown = false;
+
+  function screenToNorm(x, y){
+    return { x: x / window.innerWidth, y: y / window.innerHeight };
+  }
+
+  function applyPointerMove(x, y){
+    const n = screenToNorm(x, y);
+    state.targetPos.set((n.x - 0.5) * 5.2, -(n.y - 0.5) * 3.6, 0);
+  }
+
+  function startCharge(x, y){
+    mouseCharging = true;
+    mouseChargeStart = performance.now();
+    chargeWrap.style.left = x + 'px';
+    chargeWrap.style.top = y + 'px';
+    chargeWrap.classList.add('show');
+    cursorDot.classList.add('charging');
+  }
+
+  function updateCharge(x, y){
+    chargeWrap.style.left = x + 'px';
+    chargeWrap.style.top = y + 'px';
+    const elapsed = performance.now() - mouseChargeStart;
+    const frac = Math.min(elapsed / HOLD_DURATION, 1);
+    chargeFg.setAttribute('stroke-dashoffset', String(CIRC * (1 - frac)));
+    setStatus(`<b>Charging…</b> hold, release to burst (${Math.round(frac*100)}%)`);
+    return frac;
+  }
+
+  function endCharge(){
+    if(!mouseCharging) return;
+    const elapsed = performance.now() - mouseChargeStart;
+    const frac = Math.min(elapsed / HOLD_DURATION, 1);
+    if(frac > 0.12 && state.particleState === 'idle'){
+      triggerExplosion(frac);
+    }
+    mouseCharging = false;
+    chargeWrap.classList.remove('show');
+    chargeFg.setAttribute('stroke-dashoffset', String(CIRC));
+    cursorDot.classList.remove('charging');
+  }
+
+  function pointerDist(p0, p1){
+    const dx = p0.x - p1.x, dy = p0.y - p1.y;
+    return Math.sqrt(dx*dx + dy*dy);
+  }
+
+  window.addEventListener('pointerdown', (e) => {
+    if(state.inputMode !== 'mouse') return;
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+    if(e.pointerType === 'mouse') mouseButtonDown = true;
+
+    if(activePointers.size === 1){
+      startCharge(e.clientX, e.clientY);
+      setStatus('move to steer the field · hold to charge');
+    } else if(activePointers.size === 2){
+      // starting a two-finger pinch — cancel any single-point charge
+      if(mouseCharging){
+        mouseCharging = false;
+        chargeWrap.classList.remove('show');
+        chargeFg.setAttribute('stroke-dashoffset', String(CIRC));
+        cursorDot.classList.remove('charging');
+      }
+      const pts = Array.from(activePointers.values());
+      pinchStartDist = pointerDist(pts[0], pts[1]);
+      pinchStartScale = state.smoothScale;
+    }
+  });
+
+  window.addEventListener('pointermove', (e) => {
+    if(state.inputMode !== 'mouse') return;
+    cursorDot.classList.add('show');
+    cursorDot.style.left = e.clientX + 'px';
+    cursorDot.style.top = e.clientY + 'px';
+
+    if(!activePointers.has(e.pointerId)){
+      if(activePointers.size === 0) applyPointerMove(e.clientX, e.clientY);
+      return;
+    }
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, type: e.pointerType });
+
+    if(activePointers.size === 1){
+      applyPointerMove(e.clientX, e.clientY);
+      if(mouseCharging) updateCharge(e.clientX, e.clientY);
+    } else if(activePointers.size === 2 && pinchStartDist){
+      const pts = Array.from(activePointers.values());
+      const d = pointerDist(pts[0], pts[1]);
+      const scale = THREE.MathUtils.clamp(pinchStartScale * (d / pinchStartDist), 0.4, 2.6);
+      state.targetScale = scale;
+      setStatus('<b>Pinch</b> · spread to grow, bring together to shrink');
+    }
+  });
+
+  function releasePointer(e){
+    if(state.inputMode !== 'mouse') return;
+    const wasSingle = activePointers.size === 1;
+    activePointers.delete(e.pointerId);
+    if(e.pointerType === 'mouse') mouseButtonDown = false;
+
+    if(activePointers.size < 2) pinchStartDist = null;
+    if(wasSingle) endCharge();
+    if(activePointers.size === 0){
+      setStatus('move to steer the field · hold to charge · scroll while clicking to resize');
+    }
+  }
+  window.addEventListener('pointerup', releasePointer);
+  window.addEventListener('pointercancel', releasePointer);
+  window.addEventListener('pointerleave', () => { cursorDot.classList.remove('show'); });
+
+  // left-click + scroll to resize (mouse only)
+  window.addEventListener('wheel', (e) => {
+    if(state.inputMode !== 'mouse' || !mouseButtonDown) return;
+    e.preventDefault();
+    const delta = -e.deltaY * 0.0016;
+    state.targetScale = THREE.MathUtils.clamp(state.targetScale + delta, 0.4, 2.6);
+  }, { passive:false });
+
+  function enableMouseMode(fromCameraFailure){
+    state.inputMode = 'mouse';
+    loading.classList.add('hidden');
+    try{ camUtil.stop(); }catch(e){}
+    video.style.display = 'none';
+    modeToggle.classList.add('on');
+    modeToggle.textContent = 'Use Webcam Hand-Tracking';
+    liveDot.classList.remove('live');
+    legend.innerHTML = 'move mouse / finger <span>steer the field</span><br/>' +
+      'press &amp; hold <span>charge · release to burst</span><br/>' +
+      'pinch / click + scroll <span>resize</span>';
+    setStatus(fromCameraFailure
+      ? '<b>No camera found</b> — using mouse / touch control instead'
+      : '<b>Mouse / touch control</b> active');
+  }
+
+  function enableHandMode(){
+    state.inputMode = 'hand';
+    video.style.display = '';
+    modeToggle.classList.remove('on');
+    modeToggle.textContent = 'Use Mouse / Touch';
+    cursorDot.classList.remove('show');
+    legend.innerHTML = 'one hand <span>move · rotate</span><br/>' +
+      'two hands <span>spread · pinch to resize</span><br/>' +
+      'pinch &amp; hold <span>charge · release to burst</span><br/>' +
+      'fingers <span>shown = color</span>';
+    setStatus('<b>Starting camera…</b>');
+    firstResult = false;
+    loading.classList.remove('hidden');
+    loading.querySelector('p').textContent = 'Waking up the camera & hand model';
+    camUtil.start().catch(() => enableMouseMode(true));
+  }
+
+  modeToggle.addEventListener('click', () => {
+    if(state.inputMode === 'hand') enableMouseMode(false);
+    else enableHandMode();
+  });
+
+})();
+</script>
+</body>
+</html>
